@@ -90,7 +90,7 @@ final class PhoneBatch {
         "com.google.android.packageinstaller", "com.hihonor.android.packageinstaller",
         "com.huawei.android.packageinstaller"
     );
-    private static final Pattern DISPLAY = Pattern.compile("^\\s*Display: mDisplayId=(\\d+)\\b");
+    private static final Pattern DISPLAY = Pattern.compile("Display: mDisplayId=(\\d+)\\b");
     private static final Pattern FOCUS = Pattern.compile(
         "mCurrentFocus=Window\\{[^}]*?\\bu(\\d+)\\s+([\\w.]+)/([\\w.$]+)"
     );
@@ -405,13 +405,16 @@ final class PhoneBatch {
     private Map<Integer, Focus> readFocus() throws Exception {
         control.check();
         String output = shell(8, "dumpsys", "window", "displays");
+        String normalized = output.replace('\r', '\n');
         Map<Integer, Focus> screens = new HashMap<>();
         int current = -1;
-        for (String line : output.split("\\r?\\n")) {
+        for (String line : normalized.split("\n")) {
             Matcher header = DISPLAY.matcher(line);
             if (header.find()) {
-                current = Integer.parseInt(header.group(1));
-                screens.put(current, null);
+                do {
+                    current = Integer.parseInt(header.group(1));
+                    screens.put(current, null);
+                } while (header.find());
                 continue;
             }
             if (current == 0) {
@@ -431,7 +434,15 @@ final class PhoneBatch {
                 screens.put(current, new Focus(-1, "系统窗口", ""));
             }
         }
-        if (!screens.containsKey(0)) throw new IOException("主屏状态无法核对，已暂停");
+        if (!screens.containsKey(0)) {
+            int index = normalized.indexOf("Display: mDisplayId=0");
+            String context = index >= 0
+                ? normalized.substring(Math.max(0, index - 80), Math.min(normalized.length(), index + 160))
+                : normalized.substring(0, Math.min(normalized.length(), 240));
+            System.out.println("DUAL_DIAG FOCUS_FAIL len=" + output.length() +
+                " context=" + context.replace("\n", "\\n").replace("\r", "\\r"));
+            throw new IOException("主屏状态无法核对，已暂停");
+        }
         Focus physical = screens.get(0);
         if (displayId != 0 && physical != null && TARGET.equals(physical.packageName)) {
             throw new IOException("外星仔在主屏使用中，未操作");

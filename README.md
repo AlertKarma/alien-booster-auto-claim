@@ -1,6 +1,8 @@
 # 外星仔加速器领时长
 
 在本人授权调试的 Android 手机上，通过外星仔加速器页面领取广告时长。程序重新读取页面阶段确认到账。再次开始时按实际进度继续。
+> **小米 HyperOS 适配版**：本仓库基于 [caiyuxinghai/alien-booster-auto-claim](https://github.com/caiyuxinghai/alien-booster-auto-claim) 的 0.14.6 版本修改，修复了 HyperOS 上完整助手的主屏状态解析。适配说明与实测记录见 [XIAOMI.md](XIAOMI.md)，适配版 APK 见 [Releases](https://github.com/AlertKarma/alien-booster-auto-claim/releases/tag/v0.14.6-xiaomi.1)。
+
 
 ## 手机端 0.14.6
 
