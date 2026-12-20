@@ -51,3 +51,26 @@
 ## 0.14.6 实测
 
 荣耀 WIN Y 后台双号主号 9/21 → 11/21，分身 4/21 → 5/21。手动暂停后虚拟屏已释放，记录页分别显示两个账号的耗时。关闭安装保护时，分身反复跳转到已识别的荣耀账号页面且进度未变，会暂缓该账号并核对其他账号。
+
+## 小米 HyperOS 适配
+
+适配设备：Xiaomi 23113RKC6C（vermeer，Android 17 / HyperOS），目标应用 `com.etalien.booster` 3.18.10，助手 `0.14.6`。
+
+本次只适配“完整助手”路线。HyperOS 创建虚拟屏后，`dumpsys window displays` 会把虚拟屏与主屏段落拼进同一个换行块，`Display: mDisplayId=0` 不在行首，原解析器按行首匹配会漏掉主屏状态，任务启动后暂停。`PhoneBatch.java` 现在会先把孤立的 `\r` 规范为 `\n`，去掉 `DISPLAY` 的行首锚点，并处理同一行多个 display 头；解析失败时输出 `DUAL_DIAG FOCUS_FAIL` 上下文。
+
+实测使用“完整助手 → 后台 → 仅主号 → 只跑 1 条”：
+
+| 轮次 | 广告前 | 广告后 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 8/21 | 9/21 | 试跑 1 条已确认到账 |
+| 2 | 9/21 | 10/21 | 试跑 1 条已确认到账 |
+| 3（适配版 APK 重装并恢复数据后） | 10/21 | 11/21 | 试跑 1 条已确认到账 |
+
+适配版 APK 见 [v0.14.6-xiaomi.1](https://github.com/AlertKarma/alien-booster-auto-claim/releases/tag/v0.14.6-xiaomi.1)。
+
+小米上的限制：
+
+- 首次使用需完成本机无线调试配对并启动助手；配对丢失后需重新配对。
+- 建议保持“关闭下载安装保护”开启；目标应用安装权限为默认时，完整助手默认保护会暂停任务。
+- “无障碍主屏”尚未适配：MIUI 应用信息页为 `com.miui.securitycenter/com.miui.appmanager.ApplicationsDetailsActivity`，结束运行控件为 `com.miui.securitycenter:id/action_menu_item_child_text`，当前代码按 `com.android.settings:id/right_button` 查找。
+- 适配版 APK 使用本地调试证书重新签名，后续升级需使用同一证书。
