@@ -84,10 +84,17 @@ class ClaimerPolicyTest {
     fun installGuardCommand_changesOnlyTaskRequests() {
         assertEquals("START", BackgroundClient.Command.START.wireName(false))
         assertEquals("START_NO_INSTALL_GUARD", BackgroundClient.Command.START.wireName(true))
+        assertEquals("START_KEEP_SCREEN_ON", BackgroundClient.Command.START.wireName(false, true))
+        assertEquals("START_NO_INSTALL_GUARD_KEEP_SCREEN_ON",
+            BackgroundClient.Command.START.wireName(true, true))
         assertEquals("SCHEDULE_ALL_BACKGROUND_NO_INSTALL_GUARD",
             BackgroundClient.Command.SCHEDULE_ALL_BACKGROUND.wireName(true))
+        assertEquals("SCHEDULE_ALL_BACKGROUND_NO_INSTALL_GUARD_KEEP_SCREEN_ON",
+            BackgroundClient.Command.SCHEDULE_ALL_BACKGROUND.wireName(true, true))
         assertEquals("STATUS", BackgroundClient.Command.STATUS.wireName(true))
+        assertEquals("STATUS", BackgroundClient.Command.STATUS.wireName(true, true))
         assertEquals("STOP", BackgroundClient.Command.STOP.wireName(true))
+        assertEquals("STOP", BackgroundClient.Command.STOP.wireName(true, true))
     }
 
     @Test

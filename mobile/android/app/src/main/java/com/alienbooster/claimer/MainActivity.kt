@@ -252,7 +252,7 @@ class MainActivity : Activity() {
             RunPrefs.setKeepScreenOn(this, enabled)
             render()
         }, row(height = 48))
-        display.addView(label("仅在领取助手位于前台并正在领取时生效。切出、等待或暂停后恢复系统休眠设置。", 13, muted))
+        display.addView(label("完整助手运行时临时延长系统自动息屏时间，暂停、结束或异常退出后恢复原值；无障碍主屏领取时也保持亮屏并点亮屏幕。", 13, muted))
         body.addView(display, row(top = 12))
         val protection = card()
         protection.addView(toggle("关闭下载安装保护", RunPrefs.installGuardDisabled(this)) { disabled ->

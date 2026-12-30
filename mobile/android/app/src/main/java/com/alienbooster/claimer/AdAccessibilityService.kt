@@ -577,7 +577,10 @@ class AdAccessibilityService : AccessibilityService() {
         releaseScreen()
         try {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
-            screenLock = pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "alienclaimer:active").apply {
+            screenLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "alienclaimer:active"
+            ).apply {
                 setReferenceCounted(false)
                 acquire(3 * 60 * 60_000L)
             }

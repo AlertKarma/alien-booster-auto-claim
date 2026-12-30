@@ -50,7 +50,8 @@ public final class DualDaemon {
     private static final int PORT = 34783;
     // The supervisor distinguishes an acknowledged restart from a crash.
     private static final int RESTART_EXIT = 75;
-    private static final String STATUS_PROTOCOL = "[0.14.6] ";
+    private static final String STATUS_PROTOCOL = "[0.14.8] ";
+    private static final String AWAKE_HOLD = "2147483647";
     private static final String TARGET = "com.etalien.booster";
     private static final String[] STORES = {"com.hihonor.appmarket", "com.android.vending", "com.hihonor.gamecenter"};
     private static final Pattern INSTALL_PRIVILEGE = Pattern.compile(
@@ -148,6 +149,7 @@ public final class DualDaemon {
                 cleanupFailed = true;
                 update("ERROR", "之前的商店保护恢复未确认，暂不运行");
             }
+            recoverAwake();
             System.out.println("DUAL_DAEMON_READY");
             while (!restartRequested) {
                 try (Socket socket = server.accept()) {
@@ -172,14 +174,16 @@ public final class DualDaemon {
         String nonces = hello[1] + "\t" + hex(random);
         writeLine(socket, "AUTH\t" + hex(random) + "\t" + mac(token, "hello\t" + nonces));
 
-        String[] command = readLine(socket, deadline, 124).split("\\t", -1);
+        String[] command = readLine(socket, deadline, 192).split("\\t", -1);
         String wireAction = command.length == 3 ? command[1] : "";
-        boolean noInstallGuard = wireAction.endsWith("_NO_INSTALL_GUARD");
-        String action = noInstallGuard ?
-            wireAction.substring(0, wireAction.length() - "_NO_INSTALL_GUARD".length()) : wireAction;
+        String action = wireAction;
+        boolean keepScreenOn = action.endsWith("_KEEP_SCREEN_ON");
+        if (keepScreenOn) action = action.substring(0, action.length() - "_KEEP_SCREEN_ON".length());
+        boolean noInstallGuard = action.endsWith("_NO_INSTALL_GUARD");
+        if (noInstallGuard) action = action.substring(0, action.length() - "_NO_INSTALL_GUARD".length());
         Mode requested = command.length == 3 ? Mode.fromCommand(action) : null;
         if (command.length != 3 || !"CMD".equals(command[0]) ||
-            (noInstallGuard && requested == null && !"SCHEDULE_ALL_BACKGROUND".equals(action)) ||
+            ((noInstallGuard || keepScreenOn) && requested == null && !"SCHEDULE_ALL_BACKGROUND".equals(action)) ||
             (requested == null && !action.matches(
                 "STATUS|STOP|NET_WIFI_ONLY|NET_ALLOW_MOBILE|SCHEDULE_ALL_BACKGROUND|RECOVER_STORES|RESTART_HELPER")
                 && !TaskHistory.supports(action)) ||
@@ -215,8 +219,8 @@ public final class DualDaemon {
                 writeLine(socket, reply + "\t" + mac(token, "result\t" + nonces + "\t" + reply));
                 return;
             }
-            if (requested != null) start(requested, noInstallGuard);
-            else if ("SCHEDULE_ALL_BACKGROUND".equals(action)) start(Mode.ALL_BACKGROUND, noInstallGuard);
+            if (requested != null) start(requested, noInstallGuard, keepScreenOn);
+            else if ("SCHEDULE_ALL_BACKGROUND".equals(action)) start(Mode.ALL_BACKGROUND, noInstallGuard, keepScreenOn);
             else if ("RECOVER_STORES".equals(action)) recoverStores();
             else if (action.startsWith("NET_")) {
                 boolean next = "NET_ALLOW_MOBILE".equals(action);
@@ -298,16 +302,17 @@ public final class DualDaemon {
         return out.toString();
     }
 
-    private static void start(Mode requested, boolean noInstallGuard) {
+    private static void start(Mode requested, boolean noInstallGuard, boolean keepScreenOn) {
         if (worker != null && worker.isAlive()) return;
         mode = requested;
-        System.out.println("DUAL_MODE " + requested.name() + " NO_INSTALL_GUARD=" + noInstallGuard);
+        System.out.println("DUAL_MODE " + requested.name() + " NO_INSTALL_GUARD=" + noInstallGuard +
+            " KEEP_SCREEN_ON=" + keepScreenOn);
         stop = false;
         owner = -1;
         clone = -1;
         progress = Collections.emptyMap();
         update("RUNNING", noInstallGuard ? "下载安装保护已关闭，正在核对账号和网络" : "正在核对安装保护");
-        worker = new Thread(() -> run(requested, noInstallGuard), "dual-claim");
+        worker = new Thread(() -> run(requested, noInstallGuard, keepScreenOn), "dual-claim");
         worker.start();
     }
 
@@ -335,11 +340,14 @@ public final class DualDaemon {
         worker.start();
     }
 
-    private static void run(Mode requested, boolean noInstallGuard) {
+    private static void run(Mode requested, boolean noInstallGuard, boolean keepScreenOn) {
         TaskHistory.Status history = new TaskHistory.Status();
         String finalState = "DONE";
         String finalDetail = "本轮已核对所有选定账号";
+        Awake awake = new Awake(keepScreenOn);
+        PhoneBatch.resetMainGuard();
         try {
+            awake.hold();
             if (cleanupFailed) {
                 try {
                     shell(15, "/system/bin/sh", MARKET, "--recover");
@@ -396,6 +404,8 @@ public final class DualDaemon {
             finalDetail = sanitize(error.getMessage());
             System.out.println("DUAL_DIAG WORKER_FAILURE " + error.getClass().getSimpleName());
         } finally {
+            PhoneBatch.resetMainGuard();
+            awake.release();
             update(finalState, history.withWarning(finalDetail));
         }
     }
@@ -720,7 +730,7 @@ public final class DualDaemon {
         if ((outside.user != 0 && !profiles.contains(outside.user)) ||
                 !pkg.matches("[a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+")) return false;
         String userId = Integer.toString(outside.user);
-        if (noInstallGuard && isHonorQuickAppLauncher(outside)) {
+        if (noInstallGuard && (isHonorQuickAppLauncher(outside) || isXiaomiSystemWindow(outside))) {
             String system = shell(5, "pm", "list", "packages", "-s", "--user", userId, pkg);
             return hasPackage(system, pkg);
         }
@@ -751,6 +761,34 @@ public final class DualDaemon {
         String launcher = pkg + ".activity.LauncherActivity$Launcher";
         return (launcher + "0").equals(activity) || (launcher + "1").equals(activity) ||
             (launcher + "2").equals(activity);
+    }
+
+    // HyperOS hands the owned virtual display to these system entry points when an ad deeplinks out.
+    static boolean isXiaomiSystemWindow(PhoneBatch.Outside outside) {
+        if (outside.user != 0) return false;
+        String pkg = outside.packageName;
+        String activity = outside.activity.startsWith(".") ? pkg + outside.activity : outside.activity;
+        if ("com.miui.hybrid".equals(pkg)) {
+            String launcher = pkg + ".VendorLauncherActivity$Launcher";
+            return activity.startsWith(launcher) &&
+                activity.substring(launcher.length()).matches("[0-9]");
+        }
+        if ("com.miui.securitycenter".equals(pkg)) {
+            return "com.miui.wakepath.ui.ConfirmStartActivity".equals(activity);
+        }
+        if ("com.miui.systemAdSolution".equals(pkg)) {
+            return "com.miui.app.deeplink.DeepLinkActivity".equals(activity);
+        }
+        if ("com.android.browser".equals(pkg)) {
+            return "com.android.browser.MiBrowserDispatcherActivity".equals(activity) ||
+                "com.android.browser.BrowserActivity".equals(activity);
+        }
+        // HyperOS hands the owned display to Xiaomi Market app-detail cards when an ad deeplinks to the store.
+        // Closing the owned display never taps the card, so the foreign task is dismissed without installing.
+        if ("com.xiaomi.market".equals(pkg)) {
+            return true;
+        }
+        return false;
     }
 
     private static synchronized void update(String next, String message) {
@@ -784,6 +822,100 @@ public final class DualDaemon {
 
     private static final class InstallChangedBeforeAd extends IOException {
         InstallChangedBeforeAd(String detail) { super(detail); }
+    }
+
+    // Restores the system screen timeout from a journal left by an interrupted keep-awake task.
+    private static boolean recoverAwake() {
+        File[] journals = DIRECTORY.listFiles((dir, name) ->
+            name.startsWith("awake-") && name.endsWith(".orig"));
+        if (journals == null) return false;
+        boolean restored = true;
+        for (File journal : journals) {
+            try {
+                String saved = fileText(journal);
+                if (!saved.matches("\\d+")) {
+                    System.out.println("DUAL_DIAG KEEP_AWAKE_JOURNAL_INVALID");
+                    restored = false;
+                    continue;
+                }
+                if (AWAKE_HOLD.equals(screenTimeout())) setScreenTimeout(saved);
+                if (!journal.delete()) System.out.println("DUAL_DIAG KEEP_AWAKE_MARKER_RETAINED");
+                System.out.println("DUAL_DIAG KEEP_AWAKE_RECOVERED " + saved);
+            } catch (IOException | RuntimeException error) {
+                restored = false;
+                System.out.println("DUAL_DIAG KEEP_AWAKE_RESTORE_FAILED");
+            }
+        }
+        return restored;
+    }
+
+    private static String screenTimeout() throws IOException {
+        String value = shell(5, "settings", "get", "system", "screen_off_timeout").trim();
+        if (!value.matches("\\d+")) throw new IOException("无法读取屏幕超时设置");
+        return value;
+    }
+
+    private static void setScreenTimeout(String value) throws IOException {
+        shell(5, "settings", "put", "system", "screen_off_timeout", value);
+    }
+
+    // Keeps the screen on for the whole task even when the assistant activity is pushed to background.
+    private static final class Awake {
+        private final boolean enabled;
+        private File journal;
+        private String original;
+
+        Awake(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        void hold() {
+            if (!enabled || journal != null) return;
+            try {
+                String current = screenTimeout();
+                if (AWAKE_HOLD.equals(current)) {
+                    recoverAwake();
+                    current = screenTimeout();
+                }
+                if (AWAKE_HOLD.equals(current)) {
+                    System.out.println("DUAL_DIAG KEEP_AWAKE_SKIPPED");
+                    return;
+                }
+                File file = new File(DIRECTORY, "awake-" + UUID.randomUUID() + ".orig");
+                Files.write(file.toPath(), current.getBytes(StandardCharsets.US_ASCII));
+                journal = file;
+                original = current;
+                setScreenTimeout(AWAKE_HOLD);
+                if (!AWAKE_HOLD.equals(screenTimeout())) throw new IOException("屏幕超时设置未生效");
+                wakeScreen();
+                System.out.println("DUAL_DIAG KEEP_AWAKE_ON saved=" + current);
+            } catch (IOException | RuntimeException error) {
+                System.out.println("DUAL_DIAG KEEP_AWAKE_FAILED " + error.getClass().getSimpleName());
+                release();
+            }
+        }
+
+        void release() {
+            if (!enabled || journal == null) return;
+            try {
+                if (AWAKE_HOLD.equals(screenTimeout())) setScreenTimeout(original);
+                if (journal.exists() && !journal.delete()) {
+                    System.out.println("DUAL_DIAG KEEP_AWAKE_MARKER_RETAINED");
+                }
+                System.out.println("DUAL_DIAG KEEP_AWAKE_OFF restored=" + original);
+            } catch (IOException | RuntimeException error) {
+                System.out.println("DUAL_DIAG KEEP_AWAKE_RESTORE_FAILED");
+            } finally {
+                journal = null;
+                original = null;
+            }
+        }
+
+        private void wakeScreen() throws IOException {
+            if (shell(5, "dumpsys", "power").contains("mWakefulness=Awake")) return;
+            shell(5, "input", "keyevent", "KEYCODE_WAKEUP");
+            SystemClock.sleep(500);
+        }
     }
 
     private static final class Lease {

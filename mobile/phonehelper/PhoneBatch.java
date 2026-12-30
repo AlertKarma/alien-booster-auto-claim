@@ -80,7 +80,20 @@ final class PhoneBatch {
     private static final String HOME = ".ui.MainActivity";
     private static final String CONTROLLER = "com.alienbooster.claimer";
     private static final String LAUNCHER = "com.hihonor.android.launcher";
+    private static final String SYSTEM_UI = "com.android.systemui";
+    private static final List<String> HOME_PACKAGES = Arrays.asList(
+        LAUNCHER, "com.miui.home", "com.huawei.android.launcher", "com.android.launcher3",
+        "com.google.android.apps.nexuslauncher", "com.sec.android.app.launcher",
+        "com.android.launcher", "com.bbk.launcher2", "com.oppo.launcher"
+    );
+    private static final long RESTORE_INTERVAL_MS = 5_000;
+    private static final long AD_GUARD_MS = 120_000;
     private static final int[] TOTALS = {9, 3, 9};
+
+    // Shared across the PhoneBatch instances created after a virtual-display rebuild.
+    private static Focus guardBaseline;
+    private static long mainGuardUntil;
+    private static long lastRestoreAt = -RESTORE_INTERVAL_MS;
     private static final List<String> STORES = Arrays.asList(
         "com.hihonor.appmarket", "com.hihonor.gamecenter", "com.huawei.appmarket",
         "com.android.vending"
@@ -119,6 +132,7 @@ final class PhoneBatch {
     private final List<Integer> profiles;
     private final Map<Integer, Integer> verified = new LinkedHashMap<>();
     private Integer foregroundUser;
+    private Focus lastPhysical;
 
     private PhoneBatch(int displayId, Control control, File xml, List<Integer> profiles) {
         this.displayId = displayId;
@@ -266,6 +280,8 @@ final class PhoneBatch {
             }
             control.confirmAdProtection();
             if (!isHome(guard(user, false))) throw interruptedPage(label + "已不在领取主页，未点击");
+            // Only an ad started while the main display sat idle may be pulled back from a hijack.
+            beginMainGuard();
             shell(5, "input", "-d", displayArg, "tap",
                 Integer.toString(page.button[0]), Integer.toString(page.button[1]));
             watch(user, label);
@@ -451,7 +467,103 @@ final class PhoneBatch {
                 displayId == 0, control.installGuardDisabled())) {
             throw new IOException("主屏显示应用市场或安装器，已停止");
         }
+        if (displayId != 0) {
+            lastPhysical = physical;
+            if (physical != null) watchMainDisplay(physical);
+        }
         return screens;
+    }
+
+    // During an ad started from an idle main screen, an ad deeplink can launch a foreign app on the
+    // physical display and push the controller to the background. The baseline stays armed across
+    // a virtual-display rebuild so the takeover is still reverted after the batch recreates it.
+    private void beginMainGuard() {
+        guardBaseline = isIdleMain(lastPhysical) ? lastPhysical : null;
+        mainGuardUntil = now() + AD_GUARD_MS;
+    }
+
+    static void resetMainGuard() {
+        guardBaseline = null;
+        mainGuardUntil = 0;
+        lastRestoreAt = -RESTORE_INTERVAL_MS;
+    }
+
+    private void watchMainDisplay(Focus physical) {
+        long current = now();
+        if (current >= mainGuardUntil) {
+            guardBaseline = isIdleMain(physical) ? physical : null;
+            return;
+        }
+        if (guardBaseline == null) {
+            guardBaseline = isIdleMain(physical) ? physical : null;
+            return;
+        }
+        if (isIdleMain(physical) || SYSTEM_UI.equals(physical.packageName)) return;
+        String source = mainLaunchSource();
+        if (isUserLaunch(source)) {
+            guardBaseline = null;
+            mainGuardUntil = 0;
+            return;
+        }
+        if (current - lastRestoreAt >= RESTORE_INTERVAL_MS) {
+            lastRestoreAt = current;
+            restoreMain(guardBaseline, physical, source);
+        }
+    }
+
+    private String mainLaunchSource() {
+        try {
+            return launchedFromPackage(shell(8, "dumpsys", "activity", "activities"));
+        } catch (Exception unavailable) {
+            return null;
+        }
+    }
+
+    static String launchedFromPackage(String dump) {
+        if (dump == null) return null;
+        String normalized = dump.replace("\r\n", "\n").replace('\r', '\n');
+        Matcher header = Pattern.compile("(?m)^Display #0\\b").matcher(normalized);
+        if (!header.find()) return null;
+        int start = header.start();
+        int next = normalized.indexOf("Display #", header.end());
+        String main = next > 0 ? normalized.substring(start, next) : normalized.substring(start);
+        int task = main.indexOf("* Task{");
+        if (task < 0) return null;
+        int nextTask = main.indexOf("* Task{", task + 7);
+        String top = nextTask > 0 ? main.substring(task, nextTask) : main.substring(task);
+        Matcher source = Pattern.compile("launchedFromPackage=(\\S+)").matcher(top);
+        if (!source.find()) return null;
+        String value = source.group(1);
+        return "null".equals(value) || value.isEmpty() ? null : value;
+    }
+
+    static boolean isUserLaunch(String source) {
+        return source != null && (HOME_PACKAGES.contains(source) || CONTROLLER.equals(source)
+            || SYSTEM_UI.equals(source));
+    }
+
+    private static boolean isIdleMain(Focus focus) {
+        return isController(focus)
+            || (focus != null && focus.user == 0 && HOME_PACKAGES.contains(focus.packageName));
+    }
+
+    private void restoreMain(Focus baseline, Focus hijack, String source) {
+        String target = isController(baseline) ? "controller" : "launcher";
+        System.out.println("DUAL_DIAG MAIN_HIJACK " + hijack.packageName + "/" + hijack.activity
+            + " source=" + (source == null ? "unknown" : source) + " restore=" + target);
+        try {
+            if ("controller".equals(target)) {
+                String result = shell(12, "am", "start", "-W", "--display", "0", "--user", "0",
+                    "-n", CONTROLLER + "/.MainActivity");
+                if (!result.contains("Status: ok")) {
+                    System.out.println("DUAL_DIAG MAIN_RESTORE_FAILED controller");
+                }
+            } else {
+                shell(6, "input", "-d", "0", "keyevent", "KEYCODE_HOME");
+            }
+        } catch (Exception failed) {
+            System.out.println("DUAL_DIAG MAIN_RESTORE_FAILED " + failed.getClass().getSimpleName());
+        }
     }
 
     private Focus guard(Integer user, boolean emptyOk) throws Exception {

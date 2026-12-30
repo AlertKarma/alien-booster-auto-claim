@@ -74,3 +74,21 @@
 - 建议保持“关闭下载安装保护”开启；目标应用安装权限为默认时，完整助手默认保护会暂停任务。
 - “无障碍主屏”尚未适配：MIUI 应用信息页为 `com.miui.securitycenter/com.miui.appmanager.ApplicationsDetailsActivity`，结束运行控件为 `com.miui.securitycenter:id/action_menu_item_child_text`，当前代码按 `com.android.settings:id/right_button` 查找。
 - 适配版 APK 使用本地调试证书重新签名，后续升级需使用同一证书。
+
+## 0.14.8：修复小米应用商店迷你详情页触发后台暂停与息屏
+
+12-29 的“后台不息屏”复测受“USB/充电时保持亮屏”干扰（`stay_on_while_plugged_in=15`）。12-30 改用无线调试、拔线（`AC/USB/Wireless powered: false`、`stay_on_while_plugged_in=0`）重测后定位到真实原因：
+
+- 0.14.7 在 10:46:28 的完整后台任务中遇到广告拉起 `com.xiaomi.market/com.xiaomi.market.ui.detail.AppDetailMiniCardActivity`（小米应用商店迷你详情卡片）。该窗口未被列入可恢复系统窗口，被判定为“广告跳到无法核实的系统窗口，已暂停”，任务退出并执行 `DUAL_DIAG KEEP_AWAKE_OFF restored=15000`，15 秒后手机息屏。`com.xiaomi.market` 是系统预装包，该窗口位于自有虚拟屏上，关闭虚拟屏即可关闭，不会点击安装。
+- 修复：`DualDaemon.isXiaomiSystemWindow` 对 `user 0` 的 `com.xiaomi.market` 整包放行（先校验为系统包），遇到时关闭自有虚拟屏、重建并核对主号进度后继续，不点击外部应用；原有 `com.miui.hybrid`、安全中心、系统广告 deeplink、系统浏览器白名单保留。
+- 版本 0.14.8（versionCode 61），`STATUS_PROTOCOL` 为 `[0.14.8] `；APK 与 `dual-helper.jar` 需同时更新。
+- 验证（无线调试、未充电）：10:57:33–11:07:2x 完整后台仅主号从 9/21 领到 21/21（12 条广告），每轮采样 `screen_off_timeout=2147483647`、`mWakefulness=Awake`、`mScreenState=ON`、`AC powered: false`；第 20→21 条时广告拉起支付宝登录页（`VIRTUAL_OUTSIDE u0 com.eg.android.AlipayGphone/...LoginContainerActivity`），助手关闭虚拟屏重建并重新核对，继续领满。结束日志 `DUAL_DIAG KEEP_AWAKE_OFF restored=15000`，系统值恢复 15000，无残留 `awake-*.orig`，随后按 15 秒正常息屏。本轮未再次随机命中 `com.xiaomi.market` 窗口，该分支由 `XiaomiRecoveryTest`（15 项断言，含 `AppDetailMiniCardActivity` u0=true、u128=false）覆盖。
+
+小米 23113RKC6C（HyperOS 4.0.2.0，Android 17）运行 0.14.6「完整助手 → 后台 → 全部账号」时：
+
+- 虚拟屏激励广告的 deeplink 会在物理主屏拉起外部应用（百度网盘、支付宝、小米快应用 `com.miui.hybrid`、安全中心 `ConfirmStartActivity`、系统浏览器等），把领取助手 `MainActivity` 顶到后台；`FLAG_KEEP_SCREEN_ON` 随之清除，手机自动锁屏为 15 秒，因此 15 秒后息屏。`dumpsys usagestats` 记录到 08:09:56 助手 PAUSED 与百度网盘 RESUMED 同时发生，`dumpsys power` 的屏幕唤醒锁也在同一时刻释放。
+- `PhoneBatch` 在广告窗口（点击到本轮冷启动）内，仅当广告开始前主屏停在领取页或桌面（idle baseline）时监控主屏焦点。焦点被其他应用抢占时读取 `dumpsys activity activities` 顶部任务的 `launchedFromPackage`：桌面、系统 UI、领取助手本身视为手动打开并结束本次保护；其余来源判定为广告抢占，`am start --display 0` 切回领取页或 `KEYCODE_HOME` 回桌面，日志记录 `DUAL_DIAG MAIN_HIJACK ... source=... restore=controller|launcher`。广告开始前主屏已在其他应用时不干预。守卫基线保存在静态字段中，虚拟屏遇到外部窗口重建后仍继续生效；任务开始与结束时重置。
+- 完整助手命令增加 `_KEEP_SCREEN_ON` 后缀（与 `_NO_INSTALL_GUARD` 可同时存在）。开启「领取时保持亮屏」时，`DualDaemon` 在任务开始时把 `settings system screen_off_timeout` 临时设为 2147483647，并在 `awake-*.orig` 留下原值；任务结束、暂停、异常退出时恢复原值，助手重启时 `recoverAwake()` 兜底恢复；屏幕关闭时发 `KEYCODE_WAKEUP`。
+- 关闭下载安装保护时，后台虚拟屏允许恢复的小米系统窗口（先校验 `pm list packages -s`）：`com.miui.hybrid` 的 `VendorLauncherActivity$Launcher0`–`$Launcher9`、`com.miui.securitycenter` 的 `com.miui.wakepath.ui.ConfirmStartActivity`、`com.miui.systemAdSolution` 的 `com.miui.app.deeplink.DeepLinkActivity`、`com.android.browser` 的 `MiBrowserDispatcherActivity`/`BrowserActivity`。
+- 无障碍主屏的常亮锁由 `SCREEN_DIM_WAKE_LOCK` 改为 `SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP`。
+- 版本 0.14.7（versionCode 60），`STATUS_PROTOCOL` 为 `[0.14.7] `；APK 与 `dual-helper.jar` 需同时更新，更新后在 App 重新接入后台助手。
